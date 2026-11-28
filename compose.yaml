@@ -13,7 +13,8 @@ services:
     networks:
       - frontend
     depends_on:
-      - web
+      web:
+        condition: service_healthy
     restart: unless-stopped
 
   # ---------- Base de datos ----------
@@ -41,6 +42,14 @@ services:
     networks:
       - frontend                # lo ve el proxy
       - backend                 # ve a la DB
+    deploy:
+      replicas: 2               # dos instancias de web detrás del proxy
+    healthcheck:                # la imagen tiene Python pero no curl
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     depends_on:
       db:
         condition: service_healthy

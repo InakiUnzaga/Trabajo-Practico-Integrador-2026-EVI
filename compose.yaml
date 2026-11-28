@@ -3,12 +3,27 @@
 name: libro-visitas
 
 services:
+  # ---------- Proxy inverso (único servicio con puerto publicado) ----------
+  proxy:
+    image: nginx:1.28.0-alpine  # versión fija (>= 1.27.3 por si se usa "resolve" en upstream)
+    ports:
+      - "${APP_PORT:-8080}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - frontend
+    depends_on:
+      - web
+    restart: unless-stopped
+
   # ---------- Base de datos ----------
   db:
     image: postgres:16.16
     env_file: .env              # POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB
     volumes:
       - pgdata:/var/lib/postgresql/data   # datos persistentes (volumen nombrado)
+    networks:
+      - backend                 # solo red interna: sin puertos, sin salida a internet
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -23,8 +38,9 @@ services:
     env_file: .env
     environment:
       POSTGRES_HOST: db         # nombre del servicio = nombre DNS dentro de Compose
-    ports:
-      - "${APP_PORT:-8080}:8000"
+    networks:
+      - frontend                # lo ve el proxy
+      - backend                 # ve a la DB
     depends_on:
       db:
         condition: service_healthy
@@ -36,6 +52,8 @@ services:
   backup:
     image: postgres:16.16       # misma versión que db -> pg_dump compatible
     profiles: ["tools"]
+    networks:
+      - backend                 # alcanza a la DB por la red interna
     environment:
       PGHOST: db
       PGUSER: ${POSTGRES_USER}
@@ -57,6 +75,11 @@ services:
         echo "$$filas" > "$$f.filas"
         echo "Backup creado: $$f ($$(wc -c < "$$f") bytes)"
         echo "Filas en 'mensajes' al momento del backup: $$filas"
+
+networks:
+  frontend:                     # proxy <-> web
+  backend:                      # web <-> db (y backup <-> db)
+    internal: true              # sin salida a internet ni al host
 
 volumes:
   pgdata:

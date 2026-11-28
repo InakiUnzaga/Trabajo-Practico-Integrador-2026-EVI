@@ -1,0 +1,62 @@
+# Libro de visitas: Flask + PostgreSQL con Docker Compose.
+# Variables: se leen de ./.env (copiar desde .env.example).
+name: libro-visitas
+
+services:
+  # ---------- Base de datos ----------
+  db:
+    image: postgres:16.16
+    env_file: .env              # POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # datos persistentes (volumen nombrado)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------- Aplicación ----------
+  web:
+    build: ./app
+    image: libro-visitas/web:1.0
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db         # nombre del servicio = nombre DNS dentro de Compose
+    ports:
+      - "${APP_PORT:-8080}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---------- Backup (bonus "botón de rescate") ----------
+  # No arranca con `docker compose up`: solo con
+  #   docker compose --profile tools run --rm backup
+  backup:
+    image: postgres:16.16       # misma versión que db -> pg_dump compatible
+    profiles: ["tools"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      TZ: America/Argentina/Buenos_Aires   # nombre del dump con hora local
+    volumes:
+      - ./backups:/backups      # los dumps quedan en el host (copiables a otra PC)
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        f="/backups/dump_$$(date +%Y%m%d_%H%M%S).sql"
+        pg_dump --clean --if-exists > "$$f"
+        filas=$$(psql -tA -c "SELECT count(*) FROM mensajes")
+        echo "$$filas" > "$$f.filas"
+        echo "Backup creado: $$f ($$(wc -c < "$$f") bytes)"
+        echo "Filas en 'mensajes' al momento del backup: $$filas"
+
+volumes:
+  pgdata:

@@ -1,0 +1,18 @@
+# Secretos reales: solo se versiona .env.example
+.env
+
+# Dumps de la base de datos (pueden contener datos reales)
+backups/*.sql
+backups/*.filas
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Guía interna de trabajo, no se entrega
+PLAN_COMPANERO.md

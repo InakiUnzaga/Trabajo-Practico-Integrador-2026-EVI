@@ -167,7 +167,7 @@ Tienen que aparecer dos IPs distintas. Los resultados de las pruebas están en `
 **Límites:**
 
 - **Sin verificación de salud por parte de nginx.** El `healthcheck` de Compose solo ordena el arranque (el proxy espera a que `web` esté sano). No retira del reparto a una réplica que falle después.
-- **Caída de una réplica.** Al detener una réplica, en las pruebas realizadas (10 peticiones) no se observaron errores. No se probó con carga ni durante un tiempo más largo, así que no se puede asegurar que ninguna petición falle. nginx guarda en caché la respuesta DNS durante 5 segundos (`valid=5s`), por lo que en ese lapso podría seguir enviando peticiones a una réplica que ya no existe.
+- **Caída de una réplica.** Al detener una réplica con tráfico continuo (una petición cada ~0,25 s), se perdió 1 de 40 peticiones, que quedó sin respuesta hasta el límite del cliente. Las siguientes fueron todas a la réplica viva. No hay failover inmediato garantizado: una petición en curso o enviada justo a la réplica caída puede fallar.
 - **Sin sesiones compartidas.** Las réplicas no comparten memoria. Por eso la aplicación no guarda estado en la instancia: todo el estado vive en la base de datos, que es la misma para las dos.
 
 ## Seguridad básica

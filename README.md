@@ -122,3 +122,98 @@ backups/        dumps generados (ignorados por git)
 compose.yaml    definición de servicios y volúmenes
 .env.example    variables de entorno con valores ficticios
 ```
+## Arquitectura
+
+El diagrama completo está en [`docs/diagrama.md`](docs/diagrama.md) (Mermaid, GitHub lo renderiza).
+
+El proyecto usa dos redes de Docker con roles distintos:
+
+| Red | Quién está conectado | Para qué |
+|---|---|---|
+| `frontend` | `proxy`, `web` | El proxy atiende las peticiones y las reenvía a `web` |
+| `backend` (`internal: true`) | `web`, `db`, `backup` | Acceso a la base de datos; sin salida a internet |
+
+- El **único puerto publicado en el host** es el del `proxy`: `8080` a `80` (se cambia con `APP_PORT` en `.env`).
+- `web` expone `8000/tcp` solo dentro de Docker, y `db` no expone nada.
+- El `proxy` está solo en `frontend`: llega a `web`, pero no a `db`.
+
+**¿Por qué `db` no publica ningún puerto?** Nada fuera de Docker necesita hablar con la base: solo `web` (para la aplicación) y `backup` (para los respaldos), y ambos están en `backend`. Si no se publica el puerto, no hay forma de llegar a la DB desde el host ni desde la red local.
+
+El backup funciona igual, porque entra por `backend`:
+
+```bash
+docker compose --profile tools run --rm backup
+```
+
+Para comprobarlo:
+
+```bash
+docker compose ps                                   # solo proxy muestra un puerto publicado
+docker compose exec db getent hosts example.com     # sin salida; el código de salida es 2
+```
+
+## Dos réplicas detrás de un proxy
+
+`web` se levanta con dos instancias (`deploy.replicas: 2` en `compose.yaml`) y nginx reparte las peticiones entre ellas. En `nginx/nginx.conf`, nginx consulta el DNS interno de Docker (`resolver 127.0.0.11 valid=5s`) y resuelve el nombre `web` en cada petición, así que no depende de las IPs de las réplicas. La otra alternativa que se probó (bloque `upstream` con `resolve`) está en `docs/alternativas/`; en las pruebas realizadas no se observó diferencia entre las dos.
+
+**Cómo verlo:** el proxy agrega el header `X-Served-By` con la IP de la réplica que atendió la petición.
+
+```bash
+for i in $(seq 20); do curl -sI localhost:8080 | grep -i x-served-by; done | sort | uniq -c
+```
+
+Tienen que aparecer dos IPs distintas. Los resultados de las pruebas están en `docs/evidencias.md`.
+
+**Límites:**
+
+- **Sin verificación de salud por parte de nginx.** El `healthcheck` de Compose solo ordena el arranque (el proxy espera a que `web` esté sano). No retira del reparto a una réplica que falle después.
+- **Caída de una réplica.** Al detener una réplica con tráfico continuo (una petición cada ~0,25 s), se perdió 1 de 40 peticiones, que quedó sin respuesta hasta el límite del cliente. Las siguientes fueron todas a la réplica viva. No hay failover inmediato garantizado: una petición en curso o enviada justo a la réplica caída puede fallar.
+- **Sin sesiones compartidas.** Las réplicas no comparten memoria. Por eso la aplicación no guarda estado en la instancia: todo el estado vive en la base de datos, que es la misma para las dos.
+
+## Seguridad básica
+
+**Secretos**
+
+- Las credenciales de la base están en `.env`, que **no se sube al repositorio** (está en `.gitignore`).
+- `.env.example` sí se versiona, pero solo con valores ficticios: sirve para saber qué variables completar (`cp .env.example .env`) sin exponer datos reales.
+
+**Privilegios**
+
+- El contenedor `web` corre con un usuario sin privilegios (`app`, uid 1000), no como root. Se puede comprobar con `docker compose exec web id`.
+- Ningún servicio usa `privileged` ni publica puertos de más.
+- Cada servicio tiene solo lo que necesita:
+
+| Servicio | Redes | Acceso a archivos |
+|---|---|---|
+| `proxy` | `frontend` | `nginx.conf` montado en solo lectura |
+| `web` | `frontend`, `backend` | lee las variables de `.env` |
+| `db` | `backend` | volumen `pgdata` |
+| `backup` | `backend` | escribe en `./backups` |
+
+**Riesgos abiertos**
+
+| Riesgo | Mitigación posible | Por qué no se hizo |
+|---|---|---|
+| HTTP sin TLS: el tráfico viaja sin cifrar | Terminar TLS en el proxy con un certificado (propio o de una autoridad) | Fuera del alcance del TP; se usa en `localhost` y en una red local de prueba |
+| El formulario no tiene autenticación | Agregar login en la app o autenticación básica en nginx | Fuera del alcance del TP |
+| La contraseña de la DB está en texto plano en `.env` | Usar `secrets` de Compose o un gestor de secretos | Se prefirió mantener el flujo simple `cp .env.example .env` |
+| Los dumps de `./backups` no están cifrados | Cifrarlos (por ejemplo con `gpg` o `age`) y guardarlos fuera del repositorio | Fuera del alcance del TP |
+
+## Acceso local vs. remoto
+
+- **En la misma PC:** `http://localhost:8080`.
+- **Desde otra máquina de la red local:** `http://<IP de la PC>:8080`. La IP se obtiene con `ipconfig` (en Windows). Hay que permitir el puerto `8080` de entrada en el firewall de Windows; si no, la conexión desde otra máquina queda bloqueada.
+- Si se cambia `APP_PORT` en `.env`, el puerto de esas direcciones cambia también.
+
+En `compose.yaml` el puerto se publica como `8080:80`, y en `docker compose ps` aparece como `0.0.0.0:8080->80/tcp`. `0.0.0.0` significa "todas las interfaces de la PC": por eso otras máquinas de la red pueden llegar.
+
+Para limitarlo a la propia PC, el puerto del proxy se publicaría así:
+
+```yaml
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+```
+
+Con eso, `http://localhost:8080` seguiría funcionando, pero ninguna otra máquina podría conectarse, aunque el firewall lo permita.
+
+El acceso remoto hereda los riesgos abiertos de la sección anterior: HTTP sin cifrar y formulario sin autenticación.
